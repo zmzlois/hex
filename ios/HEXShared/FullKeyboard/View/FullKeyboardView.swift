@@ -271,6 +271,7 @@ final class FullKeyboardView: UIView {
         hexKey.onPressAbandoned = { [weak self] in self?.model.onHexKeyAbandon?() }
         hexKey.onHold = { [weak self] in self?.hexKeyHeld() }
         hexKey.onHoldRelease = { [weak self] in self?.hexKeyReleased() }
+        hexKey.menuProvider = { [weak self] in self?.buildNativeHexMenu() }
         hexKey.onMenuOpen = { [weak self] point in
             guard let self else { return }
             // Styles and languages are for dictation, which needs Full Access.
@@ -1256,6 +1257,131 @@ final class FullKeyboardView: UIView {
         } else {
             menu.updateDrag(at: local)
         }
+    }
+
+    private func buildNativeHexMenu() -> UIMenu? {
+        guard !showsRecording else { return nil }
+        guard model.hasFullAccess else {
+            showFullAccessHint()
+            return nil
+        }
+        typingLog?.ui("hex_menu")
+        plane.cancelAllTouches()
+
+        var sections: [UIMenuElement] = []
+
+        // 1. Dictation styles (inline, native checkmarks)
+        let styleActions = DictationStyle.allCases.map { style in
+            UIAction(
+                title: style.label,
+                state: model.style == style ? .on : .off
+            ) { [weak self] _ in
+                self?.typingLog?.ui("style", [
+                    TypingLogField("style", .string(style.rawValue)),
+                    TypingLogField("from", .string("hex_menu")),
+                ])
+                self?.model.onStyleSelected?(style)
+            }
+        }
+        sections.append(UIMenu(title: String(localized: "Style"), options: .displayInline, children: styleActions))
+
+        // 2. Language submenu (when enabled)
+        if model.showsLanguageSwitch && (!model.languageChoices.isEmpty || !model.moreLanguages.isEmpty) {
+            let autoName = model.automaticLanguage.map { SpeechLanguagePicker.displayName(for: $0) }
+            let autoTitle = autoName.map { "\(String(localized: "Automatic")) (\($0))" } ?? String(localized: "Automatic")
+            var langItems: [UIMenuElement] = [
+                UIAction(
+                    title: autoTitle,
+                    state: model.dictationLanguage == nil ? .on : .off
+                ) { [weak self] _ in
+                    self?.typingLog?.ui("dictation_language", [TypingLogField("language", .string("automatic"))])
+                    self?.model.onLanguageSelected?(nil)
+                }
+            ]
+            for lang in model.languageChoices {
+                langItems.append(UIAction(
+                    title: SpeechLanguagePicker.displayName(for: lang),
+                    state: model.dictationLanguage == lang ? .on : .off
+                ) { [weak self] _ in
+                    self?.typingLog?.ui("dictation_language", [TypingLogField("language", .string(lang))])
+                    self?.model.onLanguageSelected?(lang)
+                })
+            }
+            if !model.moreLanguages.isEmpty {
+                let moreItems = model.moreLanguages.map { lang in
+                    UIAction(
+                        title: SpeechLanguagePicker.displayName(for: lang),
+                        state: model.dictationLanguage == lang ? .on : .off
+                    ) { [weak self] _ in
+                        self?.typingLog?.ui("dictation_language", [TypingLogField("language", .string(lang))])
+                        self?.model.onLanguageSelected?(lang)
+                    }
+                }
+                langItems.append(UIMenu(title: String(localized: "More languages"), children: moreItems))
+            }
+            let currentLangSubtitle = model.dictationLanguage.map { SpeechLanguagePicker.displayName(for: $0) } ?? String(localized: "Automatic")
+            sections.append(UIMenu(
+                title: String(localized: "Language"),
+                subtitle: currentLangSubtitle,
+                image: UIImage(systemName: "globe"),
+                children: langItems
+            ))
+        }
+
+        // 3. Translation submenu (when enabled)
+        if model.showsTranslationSwitch {
+            var translateItems: [UIMenuElement] = []
+            if let target = model.translationLanguage {
+                translateItems.append(UIAction(
+                    title: String(localized: "Translate to \(TranslationPasteChoice.name(of: target))"),
+                    image: UIImage(systemName: "translate"),
+                    state: model.isTranslating ? .on : .off
+                ) { [weak self] _ in
+                    guard let self else { return }
+                    let next = !self.model.isTranslating
+                    self.typingLog?.ui("translate", [TypingLogField("on", .bool(next))])
+                    self.model.onTranslationToggled?(next)
+                })
+            }
+            if !model.translationTargetChoices.isEmpty {
+                let targetActions = model.translationTargetChoices.map { target in
+                    UIAction(
+                        title: TranslationPasteChoice.name(of: target),
+                        state: (model.isTranslating && model.translationLanguage == target) ? .on : .off
+                    ) { [weak self] _ in
+                        self?.typingLog?.ui("translate", [TypingLogField("target", .string(target))])
+                        self?.model.onTranslationTargetSelected?(target)
+                    }
+                }
+                translateItems.append(UIMenu(title: "", options: .displayInline, children: targetActions))
+            }
+            if !translateItems.isEmpty {
+                sections.append(UIMenu(
+                    title: String(localized: "Translate"),
+                    image: UIImage(systemName: "translate"),
+                    children: translateItems
+                ))
+            }
+        }
+
+        // 4. Settings & Open Hex
+        let settingsAction = UIAction(
+            title: String(localized: "Settings"),
+            image: UIImage(systemName: "gearshape")
+        ) { [weak self] _ in
+            self?.typingLog?.ui("open_hex", [TypingLogField("from", .string("hex_menu_settings"))])
+            self?.model.onOpenURL?(KeyboardLaunchRequest.translationSettings.url)
+        }
+        let openHexAction = UIAction(
+            title: String(localized: "Open Hex"),
+            image: UIImage(systemName: "arrow.up.forward.app")
+        ) { [weak self] _ in
+            self?.typingLog?.ui("open_hex", [TypingLogField("from", .string("hex_menu"))])
+            self?.model.onOpenURL?(KeyboardLaunchRequest.home.url)
+        }
+        sections.append(UIMenu(title: "", options: .displayInline, children: [settingsAction, openHexAction]))
+
+        return UIMenu(title: "", children: sections)
     }
 
     private func showStyleMenu() {

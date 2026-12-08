@@ -9,8 +9,7 @@ Dictation itself is in [dictation.md](dictation.md).
 
 ## Full keyboard Hex key (Settings › Keyboard › Full, the default)
 
-A tap, or a
-still hold of 0.35 s, starts dictation: in a warm session, else inside
+A brief tap starts dictation: in a warm session, else inside
 the keyboard (in-keyboard dictation, iOS 26+), else before iOS 26 by opening Hex.
 In-keyboard dictation uses the keyboard's own speech model, so it also
 dictates while Hex's isn't ready (a first download, Continue without a
@@ -22,15 +21,13 @@ English in Hex to dictate", "Finish setting up Hex to dictate") with **Open
 Hex** and ✕, for 8 s, and nothing opens unless Open Hex is tapped
 (`KeyboardDictationBlock`). With a warm session the bar's Hex mark dictates as
 Dictate does; VoiceOver names it for what it does.
-In-keyboard dictation listens from touch-down, so a tap's or hold's first
-words are kept; moving
-more than 10 pt first opens the style menu, dropping that capture; releasing over a row picks it, and releasing elsewhere leaves
-the menu open for taps (`HexKeyGesture`). VoiceOver activation dictates,
-and the **Dictation styles** action opens the menu. Its last row, **Open Hex**, set apart by a
-line below the translation rows, opens Hex at Home (`KeyboardLaunchRequest.home`, which closes
-Settings back to Home and starts no session); like every Open Hex it is a tap that says so, so
-still nothing opens Hex unless Open Hex is tapped. Without Full Access a hold on the Hex key
-shows the Full Access hint instead of the menu, so the row isn't offered there. The dictation
+In-keyboard dictation listens from touch-down, so a tap's first
+words are kept; long-pressing opens a native iOS `UIMenu` (`UIContextMenuInteraction`)
+anchored to the Hex pill, dropping that capture. The native menu offers Dictation styles,
+Language and Translate submenus (when enabled), **Settings** (`KeyboardLaunchRequest.translationSettings`),
+and **Open Hex** (`KeyboardLaunchRequest.home`). VoiceOver activation dictates,
+and the **Dictation styles** action opens the menu. Without Full Access a long press on the Hex key
+shows the Full Access hint instead of the menu. The dictation
 bar has no such menu: its styles and languages are trays of chips.
 
 ## Auto-start
@@ -53,18 +50,15 @@ is focused again, which the guess relies on.
 
 ## Push to talk
 
-Holding still for 0.35 s on the full keyboard's Hex key
-or the dictation bar's **Dictate** starts dictation at once with a light
+Holding still for 0.35 s on the dictation bar's **Dictate** starts dictation at once with a light
 haptic (Settings › Keyboard › Haptics), and lifting the finger finishes it as
-**Done** does; a quick tap still starts it and **Done** finishes it. On
-the Hex key, sliding more than 10 pt before the hold fires opens the menu
-instead, and once dictation has started, moving the finger changes
-nothing. Push to talk needs dictation in the keyboard (a warm session or
-in-keyboard dictation); a hold that opens Hex is only a tap. The full
-keyboard's bar takes the same hold (0.4 s, Apple's long press) anywhere no
-word is: an empty slot, beside the Hex key, or a bar with nothing in it,
+**Done** does; a quick tap still starts it and **Done** finishes it. On the full keyboard,
+a brief tap on the Hex key starts dictation while a long press opens its native iOS menu;
+push to talk on the full keyboard is triggered by holding (0.4 s, Apple's long press) anywhere no
+word is on the suggestion bar: an empty slot, beside the Hex key, or a bar with nothing in it,
 through the Hex key's own path (`HexKeyGesture`, `hexKeyHeld`), but not
-while the bar shows the Full Access hint or a notice. A tap there does nothing,
+while the bar shows the Full Access hint or a notice. Push to talk needs dictation in the keyboard
+(a warm session or in-keyboard dictation); a hold that opens Hex is only a tap. A tap on the bar does nothing,
 a slide cancels it, and a word's slot keeps its tap and its hold (Add to
 vocabulary). The bar's Paste is plain text on the words' line, and Undo dictation,
 Paste and Next keyboard centre on the keyboard's middle, not the strip's. Paste shows
@@ -1044,9 +1038,9 @@ down; a pending autocorrection in Apple's bubble, its whole cell across and a 38
 from 6 pt down to the bar's bottom; 1 × 24 pt dividers between filled cells, hidden beside the
 bubble; and the Hex key in a 59 pt cell of its own at its end of the bar, as Apple's writing
 tools icon has at the other (a TestFlight screenshot, iPhone 17 Pro Max, iOS 27.2.1), drawing a
-30 pt mark directly on the glass at rest (with a 48 × 34 pt capsule while pressed) inside a
-55 × 44 pt touch target with a 4 pt dead buffer beside the divider and the word next to it; the
-three cells share the rest. iOS 18 is
+40 × 30 pt capsule and 21 pt mark (with GPU-animated spring squish, 60° hex twist, warm core glow,
+and ripple on trigger) inside a 55 × 44 pt touch target with a 4 pt dead
+buffer beside the divider and the word next to it; the three cells share the rest. iOS 18 is
 unmeasured and keeps the 38 pt strip it had (247, 254 and 266 pt). Apple's keyboard draws other rows before iOS 27 (iOS 26.2 and
 26.5 simulators, iPhone 12, 16, 17 Pro, Air and 17 Pro Max, beside Hex in the same field):
 the same keycaps, but upright its panel is 7 pt taller under the keys on an 844 to 874 pt

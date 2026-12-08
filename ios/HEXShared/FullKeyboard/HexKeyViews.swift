@@ -7,10 +7,10 @@ import UIKit
 /// style menu (`HexKeyGesture`).
 @MainActor
 final class HexKeyControl: UIControl {
-    var palette = FullKeyboardPalette(isDark: false) { didSet { if palette != oldValue { setNeedsDisplay() } } }
+    var palette = FullKeyboardPalette(isDark: false) { didSet { if palette != oldValue { updateVisuals(); setNeedsDisplay() } } }
     /// Sits in the suggestion strip instead of the bottom row (prototype).
-    var inStrip = false { didSet { if inStrip != oldValue { setNeedsDisplay() } } }
-    var isWarm = false { didSet { if isWarm != oldValue { setNeedsDisplay(); updateAccessibility() } } }
+    var inStrip = false { didSet { if inStrip != oldValue { setNeedsLayout(); setNeedsDisplay() } } }
+    var isWarm = false { didSet { if isWarm != oldValue { updateVisuals(); updateAccessibility() } } }
     /// A tap opens Hex to record there (before iOS 26, where the keyboard can't dictate itself).
     var opensHexToDictate = false { didSet { if opensHexToDictate != oldValue { updateAccessibility() } } }
     /// Dictations paste translated into this target (BCP 47): the key wears its code ("EN")
@@ -18,10 +18,10 @@ final class HexKeyControl: UIControl {
     var translatingTo: String? { didSet { if translatingTo != oldValue { setNeedsDisplay(); updateAccessibility() } } }
     var cornerRadius: CGFloat = FullKeyboardPalette.cornerRadius { didSet { if cornerRadius != oldValue { setNeedsDisplay() } } }
     /// The drawn keycap inside the control's (larger) touch target.
-    var keycapFrame: CGRect = .zero { didSet { if keycapFrame != oldValue { setNeedsDisplay() } } }
+    var keycapFrame: CGRect = .zero { didSet { if keycapFrame != oldValue { setNeedsLayout(); setNeedsDisplay() } } }
     /// In the strip, the suggestions' line in this view's coordinates
     /// (`KeyboardMetrics.stripTextCenter`): the mark centres on it, beside the words.
-    var markCenterY: CGFloat? { didSet { if markCenterY != oldValue { setNeedsDisplay() } } }
+    var markCenterY: CGFloat? { didSet { if markCenterY != oldValue { setNeedsLayout(); setNeedsDisplay() } } }
 
     /// The finger landed on the key, with when (wall clock, from the touch's own timestamp).
     var onPress: ((TimeInterval) -> Void)?
@@ -35,11 +35,24 @@ final class HexKeyControl: UIControl {
     var onMenuOpen: ((CGPoint) -> Void)?
     var onMenuDrag: ((CGPoint) -> Void)?
     var onMenuRelease: ((CGPoint) -> Void)?
+    /// Builds the native iOS dropdown menu shown on long press.
+    var menuProvider: (() -> UIMenu?)?
     /// Yields a new touch in the strip's bottom rim to row 1 while actively typing.
     var yieldsTouch: ((CGPoint) -> Bool)?
 
     private var gesture = HexKeyGesture()
-    private var holdWork: DispatchWorkItem?
+    private let pressHaptic = UIImpactFeedbackGenerator(style: .soft)
+    private let triggerHaptic = UIImpactFeedbackGenerator(style: .rigid)
+
+    // GPU-animated sublayers so our press choreography composes cleanly with FullKeyboardView's
+    // own transform/alpha transitions on `self.layer`.
+    private let pillLayer = CALayer()
+    private let glowLayer = CALayer()
+    private let rippleLayer = CAShapeLayer()
+    private let chargeLayer = CAShapeLayer()
+    private let markContainerLayer = CALayer()
+    private let ringsLayer = CAShapeLayer()
+    private let coreLayer = CAShapeLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -48,6 +61,8 @@ final class HexKeyControl: UIControl {
         contentMode = .redraw
         isAccessibilityElement = true
         accessibilityTraits = .button
+        setupLayers()
+        isContextMenuInteractionEnabled = true
         updateAccessibility()
         accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: "Dictation styles") { [weak self] _ in
@@ -58,17 +73,59 @@ final class HexKeyControl: UIControl {
         ]
     }
 
+    private func setupLayers() {
+        pillLayer.borderWidth = 0.5
+        pillLayer.borderColor = UIColor.clear.cgColor
+        layer.addSublayer(pillLayer)
+
+        glowLayer.opacity = 0
+        glowLayer.shadowOffset = .zero
+        glowLayer.shadowRadius = 7
+        glowLayer.shadowOpacity = 1
+        layer.addSublayer(glowLayer)
+
+        rippleLayer.fillColor = UIColor.clear.cgColor
+        rippleLayer.lineCap = .round
+        rippleLayer.lineJoin = .round
+        rippleLayer.lineWidth = 1.6
+        rippleLayer.opacity = 0
+        layer.addSublayer(rippleLayer)
+
+        chargeLayer.fillColor = UIColor.clear.cgColor
+        chargeLayer.lineCap = .round
+        chargeLayer.lineJoin = .round
+        chargeLayer.lineWidth = 1.8
+        chargeLayer.strokeStart = 0
+        chargeLayer.strokeEnd = 0
+        chargeLayer.opacity = 0
+        layer.addSublayer(chargeLayer)
+
+        ringsLayer.fillColor = UIColor.clear.cgColor
+        ringsLayer.lineCap = .round
+        ringsLayer.lineJoin = .round
+        markContainerLayer.addSublayer(ringsLayer)
+
+        coreLayer.strokeColor = UIColor.clear.cgColor
+        markContainerLayer.addSublayer(coreLayer)
+
+        layer.addSublayer(markContainerLayer)
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
     override var isHighlighted: Bool {
-        didSet { if isHighlighted != oldValue { setNeedsDisplay() } }
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            animatePressState(pressed: isHighlighted)
+            if !inStrip { setNeedsDisplay() }
+        }
     }
 
     private func updateAccessibility() {
         let label = opensHexToDictate ? "Open Hex to dictate" : "Dictate with Hex"
         accessibilityLabel = translatingTo.map { "\(label), \(TranslationPasteChoice.translatingLabel(target: $0))" } ?? label
-        accessibilityHint = "Tap to dictate, hold to talk, slide for styles"
+        accessibilityHint = "Tap to dictate, hold for menu"
     }
 
     override func accessibilityActivate() -> Bool {
@@ -82,109 +139,229 @@ final class HexKeyControl: UIControl {
         return true
     }
 
-    /// Drawn mark size: 30 pt in Apple's 34 pt strip capsule, 25–26 pt on docked iPad keycaps,
+    /// Drawn mark size: compact 21 pt in the suggestion strip, 25–26 pt on docked iPad keycaps,
     /// and 22 pt on 42–45 pt phone keycaps.
     nonisolated static func markSize(inStrip: Bool, room: CGFloat) -> CGFloat {
         if inStrip {
-            return min(30, min(room, max(room * 0.85, room - 4)))
+            return min(21, min(room, room * 0.68))
         }
         return room >= 50 ? min(26, max(25, room * 0.44)) : min(22, room * 0.53)
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         gesture.touchDown(at: touch.location(in: self))
+        pressHaptic.impactOccurred(intensity: 0.65)
+        triggerHaptic.prepare()
         isHighlighted = true
-        holdWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.holdElapsed() }
-        holdWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + HexKeyGesture.holdDuration, execute: work)
         onPress?(Date().timeIntervalSince1970 - max(0, ProcessInfo.processInfo.systemUptime - touch.timestamp))
         return true
     }
 
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        let point = touch.location(in: self)
-        switch gesture.touchMoved(to: point) {
-        case .openMenu:
-            stopTimer()
-            isHighlighted = false
-            onPressAbandoned?()
-            onMenuOpen?(point)
-        case .dragMenu:
-            onMenuDrag?(point)
-        default:
-            break
+        let inside = bounds.insetBy(dx: -16, dy: -16).contains(touch.location(in: self))
+        if isHighlighted != inside {
+            isHighlighted = inside
         }
         return true
     }
 
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        stopTimer()
+        let wasHighlighted = isHighlighted
         isHighlighted = false
-        switch gesture.touchUp() {
-        case .releaseMenu:
-            if let touch { onMenuRelease?(touch.location(in: self)) }
-        case .tap:
+        let outcome = gesture.touchUp()
+        if wasHighlighted, outcome == .tap {
+            fireDictationPulse()
             onHold?()
-        case .release:
-            onHoldRelease?()
-        default:
-            break
+        } else {
+            onPressAbandoned?()
         }
     }
 
     override func cancelTracking(with event: UIEvent?) {
-        stopTimer()
         isHighlighted = false
         if gesture.cancel() == .abandon {
             onPressAbandoned?()
         }
     }
 
-    private func holdElapsed() {
-        holdWork = nil
-        guard gesture.holdElapsed() == .hold else { return }
-        isHighlighted = false
-        onHold?()
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutVisualLayers()
     }
 
-    private func stopTimer() {
-        holdWork?.cancel()
-        holdWork = nil
+    private func geometry() -> (cap: CGRect, markMidY: CGFloat, room: CGFloat, markSize: CGFloat, markRect: CGRect) {
+        let cap = keycapFrame == .zero ? bounds : keycapFrame
+        let markMidY = inStrip ? (markCenterY ?? cap.midY) : cap.midY
+        let room = inStrip ? max(0, 2 * min(markMidY - cap.minY, cap.maxY - markMidY)) : cap.height
+        let markSize = Self.markSize(inStrip: inStrip, room: room)
+        let markRect = CGRect(x: cap.midX - markSize / 2, y: markMidY - markSize / 2, width: markSize, height: markSize)
+        return (cap, markMidY, room, markSize, markRect)
+    }
+
+    private func layoutVisualLayers() {
+        let g = geometry()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        pillLayer.isHidden = !inStrip
+        let pillWidth = min(g.cap.width, 40)
+        let pillHeight = min(g.room, 30)
+        let pillFrame = CGRect(
+            x: g.cap.midX - pillWidth / 2,
+            y: g.markMidY - pillHeight / 2,
+            width: pillWidth,
+            height: pillHeight
+        )
+        pillLayer.bounds = CGRect(origin: .zero, size: pillFrame.size)
+        pillLayer.position = CGPoint(x: pillFrame.midX, y: pillFrame.midY)
+        pillLayer.cornerRadius = pillHeight / 2
+
+        let glowSide = g.markSize * 0.72
+        glowLayer.bounds = CGRect(origin: .zero, size: CGSize(width: glowSide, height: glowSide))
+        glowLayer.position = CGPoint(x: g.cap.midX, y: g.markMidY)
+        glowLayer.cornerRadius = glowSide / 2
+
+        let localMarkBounds = CGRect(origin: .zero, size: CGSize(width: g.markSize, height: g.markSize))
+        markContainerLayer.bounds = localMarkBounds
+        markContainerLayer.position = CGPoint(x: g.cap.midX, y: g.markMidY)
+
+        ringsLayer.frame = localMarkBounds
+        ringsLayer.path = HexMarkPath.ringsPath(in: localMarkBounds)
+        ringsLayer.lineWidth = HexMarkPath.lineWidth(for: g.markSize)
+
+        coreLayer.frame = localMarkBounds
+        coreLayer.path = HexMarkPath.corePath(in: localMarkBounds)
+
+        let haloSize = g.markSize + 6
+        let haloBounds = CGRect(origin: .zero, size: CGSize(width: haloSize, height: haloSize))
+        chargeLayer.bounds = haloBounds
+        chargeLayer.position = CGPoint(x: g.cap.midX, y: g.markMidY)
+        chargeLayer.path = HexMarkPath.outerPath(in: haloBounds)
+
+        rippleLayer.bounds = haloBounds
+        rippleLayer.position = CGPoint(x: g.cap.midX, y: g.markMidY)
+        rippleLayer.path = HexMarkPath.outerPath(in: haloBounds)
+
+        updateVisuals()
+        CATransaction.commit()
+    }
+
+    private func updateVisuals() {
+        let pillFill: UIColor = if isWarm {
+            isHighlighted ? palette.stripHexWarmPressedFill : palette.stripHexWarmFill
+        } else {
+            isHighlighted ? palette.stripHexPressedFill : palette.stripHexFill
+        }
+        pillLayer.backgroundColor = pillFill.cgColor
+        pillLayer.borderColor = (isHighlighted
+            ? (palette.isDark ? UIColor.white.withAlphaComponent(0.24) : UIColor.white.withAlphaComponent(0.75))
+            : UIColor.clear
+        ).cgColor
+
+        ringsLayer.strokeColor = ink.cgColor
+        let activeCore = isHighlighted || isWarm
+        coreLayer.fillColor = (activeCore ? palette.warmCore : ink).cgColor
+
+        glowLayer.backgroundColor = palette.warmCore.withAlphaComponent(0.32).cgColor
+        glowLayer.shadowColor = palette.warmCore.cgColor
+        glowLayer.opacity = isHighlighted ? 0.85 : (isWarm ? 0.22 : 0)
+
+        chargeLayer.strokeColor = palette.warmCore.cgColor
+        rippleLayer.strokeColor = palette.warmCore.cgColor
+    }
+
+    private func animatePressState(pressed: Bool) {
+        updateVisuals()
+        if StripMotion.reduced {
+            chargeLayer.removeAllAnimations()
+            chargeLayer.opacity = 0
+            chargeLayer.strokeEnd = 0
+            return
+        }
+
+        // Tactile spring squish on the pill + 60° hex twist on the mark.
+        let pillSpring = CASpringAnimation(keyPath: "transform.scale")
+        pillSpring.damping = pressed ? 18 : 14
+        pillSpring.stiffness = pressed ? 380 : 280
+        pillSpring.mass = 0.8
+        pillSpring.fromValue = (pillLayer.presentation()?.value(forKeyPath: "transform.scale") as? CGFloat) ?? 1
+        pillSpring.toValue = pressed ? 0.90 : 1.0
+        pillSpring.duration = pillSpring.settlingDuration
+        pillLayer.transform = pressed ? CATransform3DMakeScale(0.90, 0.90, 1) : CATransform3DIdentity
+        pillLayer.add(pillSpring, forKey: "pressScale")
+
+        let markTarget: CATransform3D = pressed
+            ? CATransform3DConcat(
+                CATransform3DMakeScale(0.86, 0.86, 1),
+                CATransform3DMakeRotation(.pi / 3, 0, 0, 1)
+            )
+            : CATransform3DIdentity
+        let markSpring = CASpringAnimation(keyPath: "transform")
+        markSpring.damping = pressed ? 16 : 14
+        markSpring.stiffness = pressed ? 320 : 260
+        markSpring.mass = 0.85
+        markSpring.fromValue = NSValue(caTransform3D: markContainerLayer.presentation()?.transform ?? markContainerLayer.transform)
+        markSpring.toValue = NSValue(caTransform3D: markTarget)
+        markSpring.duration = markSpring.settlingDuration
+        markContainerLayer.transform = markTarget
+        markContainerLayer.add(markSpring, forKey: "hexTwist")
+
+        // Push-to-talk luminous charge trace around the outer hex during the 0.35 s hold.
+        chargeLayer.removeAllAnimations()
+        if pressed {
+            chargeLayer.opacity = 0.9
+            chargeLayer.strokeEnd = 1
+            let trace = CABasicAnimation(keyPath: "strokeEnd")
+            trace.fromValue = 0
+            trace.toValue = 1
+            trace.duration = HexKeyGesture.holdDuration
+            trace.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            chargeLayer.add(trace, forKey: "chargeTrace")
+        } else {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = chargeLayer.presentation()?.opacity ?? chargeLayer.opacity
+            fade.toValue = 0
+            fade.duration = 0.14
+            chargeLayer.opacity = 0
+            chargeLayer.strokeEnd = 0
+            chargeLayer.add(fade, forKey: "chargeFade")
+        }
+    }
+
+    private func fireDictationPulse() {
+        triggerHaptic.impactOccurred(intensity: 0.8)
+        guard !StripMotion.reduced else { return }
+
+        rippleLayer.removeAllAnimations()
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.95
+        scale.toValue = 1.75
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.8
+        fade.toValue = 0.0
+
+        let group = CAAnimationGroup()
+        group.animations = [scale, fade]
+        group.duration = 0.30
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        rippleLayer.opacity = 0
+        rippleLayer.add(group, forKey: "hexRipple")
     }
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
-        let cap = keycapFrame == .zero ? bounds : keycapFrame
-        // In the strip the mark sits on the suggestions' line, as tall as fits evenly around it
-        // there (27 pt, the height of iOS's globe and dictation glyphs below the keyboard, or less
-        // where the line leaves less room), and so does its pressed chip.
-        let markMidY = inStrip ? (markCenterY ?? cap.midY) : cap.midY
-        let room = inStrip ? 2 * min(markMidY - cap.minY, cap.maxY - markMidY) : cap.height
+        let g = geometry()
         if !inStrip {
             context.fillKeycap(
-                cap,
+                g.cap,
                 fill: isHighlighted ? palette.keyPressedFill : palette.keyFill,
                 shadow: palette.keyShadow,
                 radius: cornerRadius
             )
-        } else if isHighlighted {
-            // In the strip the mark floats on iOS's glass at rest; draw its capsule only while pressed.
-            let fill = isWarm ? palette.stripHexWarmPressedFill : palette.stripHexPressedFill
-            fill.setFill()
-            let chip = CGRect(x: cap.minX, y: markMidY - room / 2, width: cap.width, height: room)
-            UIBezierPath(roundedRect: chip, cornerRadius: room / 2).fill()
-        }
-        let markSize = Self.markSize(inStrip: inStrip, room: room)
-        let markRect = CGRect(x: cap.midX - markSize / 2, y: markMidY - markSize / 2, width: markSize, height: markSize)
-        if isWarm {
-            HexMarkPath.draw(in: context, rect: markRect, color: ink, coreColor: palette.warmCore)
-        } else {
-            // A tap dictates inside the keyboard now, so no ↗ "opens Hex" badge.
-            HexMarkPath.draw(in: context, rect: markRect, color: ink, coreColor: nil)
         }
         if let translatingTo {
-            drawTranslationBadge(TranslationPasteChoice.badge(target: translatingTo), keycap: cap, mark: markRect)
+            drawTranslationBadge(TranslationPasteChoice.badge(target: translatingTo), keycap: g.cap, mark: g.markRect)
         }
     }
 
@@ -210,6 +387,33 @@ final class HexKeyControl: UIControl {
             at: CGPoint(x: badge.midX - size.width / 2, y: badge.midY - size.height / 2),
             withAttributes: attributes
         )
+    }
+
+    var pillPreviewFrame: CGRect {
+        inStrip ? pillLayer.frame : (keycapFrame == .zero ? bounds : keycapFrame)
+    }
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard let menu = menuProvider?() else { return nil }
+        isHighlighted = false
+        onPressAbandoned?()
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+    ) -> UITargetedPreview? {
+        let params = UIPreviewParameters()
+        params.backgroundColor = .clear
+        let rect = pillPreviewFrame
+        params.visiblePath = UIBezierPath(
+            roundedRect: rect,
+            cornerRadius: inStrip ? rect.height / 2 : cornerRadius
+        )
+        return UITargetedPreview(view: self, parameters: params)
     }
 }
 
