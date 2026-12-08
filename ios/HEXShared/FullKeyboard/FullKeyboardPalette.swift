@@ -143,28 +143,46 @@ enum HexMarkPath {
         CGPoint(x: 32, y: 41), CGPoint(x: 24.5, y: 36.75), CGPoint(x: 24.5, y: 28.25),
     ]
 
-    static func draw(in context: CGContext, rect: CGRect, color: UIColor, coreColor: UIColor?) {
+    static func lineWidth(for side: CGFloat) -> CGFloat {
+        max(1.15, 4.5 * (side / 64))
+    }
+
+    static func outerPath(in rect: CGRect) -> CGPath {
+        polygonPath(outer, in: rect)
+    }
+
+    static func ringsPath(in rect: CGRect) -> CGPath {
+        let p = CGMutablePath()
+        p.addPath(polygonPath(outer, in: rect))
+        p.addPath(polygonPath(middle, in: rect))
+        return p
+    }
+
+    static func corePath(in rect: CGRect) -> CGPath {
+        polygonPath(core, in: rect)
+    }
+
+    private static func polygonPath(_ points: [CGPoint], in rect: CGRect) -> CGPath {
         let side = min(rect.width, rect.height)
         let s = side / 64
         let origin = CGPoint(x: rect.midX - side / 2, y: rect.midY - side / 2)
+        let p = CGMutablePath()
+        p.addLines(between: points.map { CGPoint(x: origin.x + $0.x * s, y: origin.y + $0.y * s) })
+        p.closeSubpath()
+        return p
+    }
 
-        func path(_ points: [CGPoint]) -> CGPath {
-            let p = CGMutablePath()
-            p.addLines(between: points.map { CGPoint(x: origin.x + $0.x * s, y: origin.y + $0.y * s) })
-            p.closeSubpath()
-            return p
-        }
-
+    static func draw(in context: CGContext, rect: CGRect, color: UIColor, coreColor: UIColor?) {
+        let side = min(rect.width, rect.height)
         context.saveGState()
-        context.setLineWidth(max(1.15, 4.5 * s))
+        context.setLineWidth(lineWidth(for: side))
         context.setLineCap(.round)
         context.setLineJoin(.round)
         context.setStrokeColor(color.cgColor)
-        context.addPath(path(outer))
-        context.addPath(path(middle))
+        context.addPath(ringsPath(in: rect))
         context.strokePath()
         context.setFillColor((coreColor ?? color).cgColor)
-        context.addPath(path(core))
+        context.addPath(corePath(in: rect))
         context.fillPath()
         context.restoreGState()
     }
